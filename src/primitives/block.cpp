@@ -59,7 +59,7 @@ void Blake2sG(std::array<uint32_t, 16>& v, int a, int b, int c, int d, uint32_t 
 
 uint256 Blake2s256(std::span<const uint8_t> input)
 {
-    std::array<uint32_t, 8> h{BLAKE2S_IV};
+    auto h = BLAKE2S_IV;
     h[0] ^= 0x01010020; // fanout=1, depth=1, digest length=32, key length=0
     uint64_t count{0};
 
@@ -113,7 +113,7 @@ uint256 CBlockHeader::GetPoWHash() const
 {
     DataStream stream{SER_NETWORK, PROTOCOL_VERSION};
     stream << *this;
-    return Blake2s256(std::span<const uint8_t>{stream.data().data(), stream.size()});
+    return Blake2s256(std::span<const uint8_t>{reinterpret_cast<const uint8_t*>(stream.data().data()), stream.size()});
 }
 
 std::string CBlock::ToString() const
