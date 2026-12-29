@@ -1162,6 +1162,7 @@ static RPCMethod submitheader()
 namespace {
 struct MiningShareJob {
     CBlock block;
+    std::string miner;
     arith_uint256 network_target;
     arith_uint256 share_target;
     int64_t expires{0};
@@ -1208,6 +1209,7 @@ static RPCMethod getminingsharejob()
 
             MiningShareJob job;
             job.block = tmpl->block;
+            job.miner = miner;
             job.network_target.SetCompact(job.block.nBits);
             if (job.network_target <= 0 || job.network_target > chainman.GetConsensus().powLimit) {
                 throw JSONRPCError(RPC_INTERNAL_ERROR, "Invalid network target in block template");
@@ -1267,6 +1269,7 @@ static RPCMethod submitminingshare()
                 job = it->second;
             }
             if (GetTime() > job.expires) throw JSONRPCError(RPC_INVALID_PARAMETER, "Mining job expired");
+            if (miner != job.miner) throw JSONRPCError(RPC_INVALID_PARAMETER, "Miner identity does not match the issued job");
 
             CBlock submitted;
             if (!DecodeHexBlk(submitted, block_hex)) {
