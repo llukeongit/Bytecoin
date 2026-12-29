@@ -56,7 +56,11 @@ public:
         return (nBits == 0);
     }
 
+    /** Return the block identifier (double-SHA256 of the serialized header). */
     uint256 GetHash() const;
+
+    /** Return the proof-of-work digest (BLAKE2s-256 of the serialized header). */
+    uint256 GetPoWHash() const;
 
     NodeSeconds Time() const
     {
