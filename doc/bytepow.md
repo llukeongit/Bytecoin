@@ -71,17 +71,37 @@ merkle-root construction remain independent of the block proof digest. The
 BLAKE2s-256 proof is computed over the block header; transactions are not
 re-hashed with the PoW algorithm.
 
-## Mining-share pool architecture status
+## Node-operated mining-share RPC (initial implementation)
 
-The desired node-operated pool design is separate from block consensus. A
-node-issued share must never be treated as a block or as a transaction
-confirmation. A share service still needs authenticated miner identities,
-job IDs, share-target validation, duplicate and stale-share rejection,
-per-miner accounting, payout policy, rate limiting, and a secure submission
-path for full network-target solutions. Those services are not implemented
-merely by raising the block limits.
+The node exposes two authenticated JSON-RPC methods:
+
+- `getminingsharejob(miner, share_difficulty=1000)` creates a block template
+  and returns its serialized block, job ID, network target, share target, and
+  120-second expiry. A miner searches by changing the header nonce only.
+- `submitminingshare(job_id, miner, block_hex)` checks that the submitted
+  block belongs to the issued job, that its transactions and fixed header
+  fields are unchanged, that the job is current, and that its BLAKE2s-256
+  proof meets the assigned share target. Duplicate proofs are rejected.
+  A proof meeting the full network target is passed to normal block
+  validation and P2P propagation.
+
+Share difficulty is an integer divisor of the network target. For example,
+difficulty 1000 makes a share target approximately 1000 times easier than the
+network target. Miner labels are bound to jobs but are not credentials; use
+the node's normal RPC authentication and never expose an unauthenticated RPC
+endpoint to the internet.
+
+This is an initial RPC share-accounting layer, not a production pool payout
+system. Accepted share counts and duplicate tracking are in memory and reset
+when the node restarts; there is no durable ledger, payout scheduler, per-miner
+wallet address, PPS/PPLNS accounting, independent Stratum transport, or
+rate-limiting policy yet. The returned template is nonce-only, so miners cannot
+roll coinbase extranonce or rebuild the merkle root to extend the search space.
+The node operator must treat these limitations as material before using it
+for real pooled mining. Shares are never blocks and never transaction
+confirmations.
 
 Fast mempool acceptance is also not final settlement. A wallet may display a
-transaction as locally accepted or observed by peers before it is included in
-a block, but this status must be labelled unconfirmed and must not be presented
-as irreversible confirmation.
+transaction as locally accepted or observed by peers before it is included
+in a block, but this status must be labelled unconfirmed and must not be
+presented as irreversible confirmation.
