@@ -1,84 +1,48 @@
-# BytePoW consensus design
+# BLAKE2s-256 proof of work
 
-**Status:** Research specification. This document does not activate BytePoW or change block-validation rules.
+**Status:** Implemented in block-header validation and the built-in block-generation RPC. This changes consensus: blocks are checked using BLAKE2s-256, while block identifiers remain the existing double-SHA256 hash.
 
-BytePoW is the proposed proof-of-work algorithm for Bytecoin. Its design priority is CPU mining, with practical GPU implementations, while keeping scratchpad memory bounded.
+## Proof definition
 
-## Agreed chain parameters
+The proof input is the canonical network serialization of the complete 80-byte block header:
+
+`nVersion || hashPrevBlock || hashMerkleRoot || nTime || nBits || nNonce`
+
+All fields use the existing Bitcoin serialization rules and byte order. The proof digest is:
+
+`pow_hash = BLAKE2s-256(serialized_header)`
+
+There is no additional prefix, salt, nonce transformation, scratchpad, or second hash. The digest is interpreted as the existing 256-bit little-endian `uint256` value and checked against the compact target in `nBits` using the existing proof-of-work limit and target validation.
+
+## Block identifier versus proof hash
+
+- **Block identifier:** `CBlockHeader::GetHash()`, unchanged; continues to use the existing double-SHA256 `HashWriter` construction.
+- **Proof-of-work hash:** `CBlockHeader::GetPoWHash()`, BLAKE2s-256 over the serialized header.
+
+This separation preserves block IDs, previous-block references, transaction merkle roots, and peer-to-peer block inventory while changing only the digest used to prove work. Nodes independently recompute the proof from the header.
+
+## Chain parameters
+
+The existing chain parameters retain the selected Bitcoin-style schedule:
 
 | Parameter | Value |
 |---|---:|
 | Target block interval | 600 seconds (10 minutes) |
-| Scratchpad policy | Variable, deterministic, and bounded |
-| Maximum scratchpad | 32 MiB per mining worker |
-| Proof output | 256 bits |
-| Reward schedule | Bitcoin-style halving |
-| Initial subsidy | 50 coins, represented in the chain's base unit |
+| Initial subsidy | 50 coins |
 | Halving interval | 210,000 blocks |
 | Difficulty retarget interval | 2,016 blocks |
 | Target timespan | 1,209,600 seconds (14 days) |
+| Retarget clamp | ¼× to 4× |
+| Proof digest | BLAKE2s-256 (256 bits) |
 
-The subsidy follows integer base-unit arithmetic: at each halving boundary it is divided by two, rounding down. It eventually reaches zero. Fees remain payable independently of the block subsidy.
+BLAKE2s-256 is a fast cryptographic hash, not a memory-hard algorithm. It does not provide meaningful ASIC resistance; CPU and GPU miners can both implement it, and specialised hardware may have an advantage.
 
-The 2,016-block retarget uses the observed timespan between the first and last blocks in the period, bounded to one-quarter through four times the target timespan before calculating the next target. The target must never exceed the network's proof-of-work limit. Test networks may have explicitly configured exceptions, but those exceptions must be network-specific consensus parameters.
+## Network compatibility warning
 
-## Algorithm goals
+This is a consensus-breaking change. Blocks mined under the previous SHA256d proof rule will not generally satisfy the BLAKE2s-256 rule. The existing genesis block and chain history have not been regenerated in this change. A deployable independent network therefore still needs a newly mined BLAKE2s-valid genesis block, updated network identifiers/seeds as appropriate, and a clean-chain testnet before launch.
 
-1. CPU-first performance, including portable scalar code and optimised implementations for common CPU instruction sets.
-2. GPU compatibility through independent miner backends; GPU support must not require changing consensus.
-3. Deterministic output across CPU, GPU, operating systems, and compiler implementations.
-4. A scratchpad no larger than 32 MiB per worker.
-5. Bounded and predictable full-node verification cost.
-6. No dependence on external services, wall-clock state beyond the block header, or nondeterministic hardware behaviour.
+## Implementation notes
 
-## Proposed construction (not yet normative)
+The block-header proof method uses OpenSSL's BLAKE2s-256 EVP digest implementation. Full-node header validation and the `generatetoaddress` / `generatetodescriptor` block-generation path use `GetPoWHash()`. Block indexing and externally visible block identifiers continue to use `GetHash()`.
 
-The research direction is:
-
-1. Derive a domain-separated seed from the complete serialized block header and a BytePoW version identifier.
-2. Initialize a deterministic scratchpad whose size is selected by a consensus-defined function and never exceeds 32 MiB.
-3. Execute a deterministic compute-and-memory mixing procedure using integer arithmetic, bitwise operations, and data-dependent scratchpad accesses.
-4. Produce a 256-bit final proof digest.
-5. Interpret the digest as an unsigned integer and accept the proof only when it is less than or equal to the target encoded by the block's compact difficulty field.
-
-BLAKE3 is a candidate for seed derivation and final digest construction. Its use is not final until the complete algorithm has been specified and reviewed. BLAKE3 alone is not the memory-hard or ASIC-resistance mechanism.
-
-## Required separation in the node
-
-The implementation must distinguish:
-
-- **Block identifier:** the stable hash used for block references, merkle ancestry, and peer-to-peer inventory.
-- **Proof-of-work hash:** the BytePoW digest used only for proof validation and work calculation.
-
-The node's proof checker must independently recompute the proof from the serialized header. Mining clients may optimise candidate generation, but they must not be trusted to validate their own proofs.
-
-## Parameters still required before consensus implementation
-
-This document intentionally does not invent the missing cryptographic details. The following must be fully specified before BytePoW can be enabled:
-
-- Exact scratchpad-size function, including all permitted sizes and activation/version rules.
-- Exact seed encoding, domain separator, endianness, and BLAKE3 mode/parameters.
-- Exact scratchpad initialization and memory layout.
-- Exact number and ordering of compute rounds and memory operations.
-- Exact integer widths, overflow semantics, rotations, and operation-selection rules.
-- Exact final digest encoding and target comparison.
-- Canonical test vectors, including intermediate states and invalid-proof cases.
-- Reference implementation and independent cryptographic/security review.
-
-A phrase such as "randomised compute sequence" is not sufficient for consensus: every operation and its ordering must be completely deterministic and normative.
-
-## Security and performance acceptance criteria
-
-BytePoW must not be described as ASIC-proof. ASIC resistance is a relative economic property and requires ongoing hardware analysis.
-
-Before mainnet activation, publish reproducible benchmarks for representative x86-64 and ARM64 CPUs, AMD and NVIDIA GPUs, and memory-constrained systems. Measure hashes per second, energy per hash, memory bandwidth, scratchpad footprint, and full-node verification cost. CPU priority must be demonstrated by these measurements rather than assumed from the algorithm's name or design.
-
-The reference implementation and optimised implementations must pass identical test vectors. Consensus changes require tests for block acceptance, rejection, difficulty transitions, chainwork, genesis construction, and cross-platform determinism.
-
-## Pool concentration
-
-A full node cannot reliably identify the operator of a mining pool from block data. Pool-share throttling therefore belongs in pool job-dispatch software, not in BytePoW consensus. Any pool-side policy is external to this specification and cannot be enforced by ordinary nodes.
-
-## Activation
-
-BytePoW is not active merely because this document exists. Activation requires a separately reviewed implementation, network-specific genesis and chain parameters, testnet validation, and an explicit consensus activation plan. Until then, existing proof-of-work validation remains unchanged.
+Before deployment, build on all supported platforms and run the full test suite, including known BLAKE2s test vectors, proof target boundary tests, block-header validation, mining RPC tests, and cross-platform serialization checks.
