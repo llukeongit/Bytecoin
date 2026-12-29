@@ -1221,6 +1221,9 @@ static RPCMethod getminingsharejob()
             std::string job_id;
             {
                 std::lock_guard<std::mutex> lock(g_share_mutex);
+                if (!g_share_counts.contains(miner) && g_share_counts.size() >= 4096) {
+                    throw JSONRPCError(RPC_LIMIT_EXCEEDED, "Mining share miner-account limit reached");
+                }
                 job_id = strprintf("%llu", static_cast<unsigned long long>(g_next_share_job++));
                 g_share_jobs[job_id] = job;
                 while (g_share_jobs.size() > 256) g_share_jobs.erase(g_share_jobs.begin());
