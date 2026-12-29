@@ -111,9 +111,10 @@ uint256 CBlockHeader::GetHash() const
 
 uint256 CBlockHeader::GetPoWHash() const
 {
-    DataStream stream{SER_NETWORK, PROTOCOL_VERSION};
+    DataStream stream;
     stream << *this;
-    return Blake2s256(std::span<const uint8_t>{reinterpret_cast<const uint8_t*>(stream.data().data()), stream.size()});
+    const auto* data = reinterpret_cast<const uint8_t*>(stream.data());
+    return Blake2s256(std::span<const uint8_t>{data, stream.size()});
 }
 
 std::string CBlock::ToString() const
