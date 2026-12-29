@@ -6,14 +6,33 @@
 #include <primitives/block.h>
 
 #include <hash.h>
+#include <protocol.h>
+#include <streams.h>
+
+#include <openssl/evp.h>
 #include <tinyformat.h>
 
 #include <memory>
 #include <sstream>
+#include <stdexcept>
 
 uint256 CBlockHeader::GetHash() const
 {
     return (HashWriter{} << *this).GetHash();
+}
+
+uint256 CBlockHeader::GetPoWHash() const
+{
+    DataStream stream{SER_NETWORK, PROTOCOL_VERSION};
+    stream << *this;
+
+    uint256 result;
+    unsigned int digest_size{0};
+    const int ok{EVP_Digest(stream.data().data(), stream.size(), result.data(), &digest_size, EVP_blake2s256(), nullptr)};
+    if (ok != 1 || digest_size != result.size()) {
+        throw std::runtime_error("BLAKE2s-256 digest computation failed");
+    }
+    return result;
 }
 
 std::string CBlock::ToString() const
