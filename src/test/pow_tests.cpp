@@ -5,6 +5,7 @@
 #include <chain.h>
 #include <chainparams.h>
 #include <pow.h>
+#include <primitives/block.h>
 #include <test/util/random.h>
 #include <test/util/common.h>
 #include <test/util/setup_common.h>
@@ -13,6 +14,18 @@
 #include <boost/test/unit_test.hpp>
 
 BOOST_FIXTURE_TEST_SUITE(pow_tests, BasicTestingSetup)
+
+/** BLAKE2s-256 of the canonical 80-byte all-zero block header. */
+BOOST_AUTO_TEST_CASE(blake2s_block_header_pow_hash)
+{
+    CBlockHeader header;
+    BOOST_CHECK_EQUAL(
+        header.GetPoWHash().GetHex(),
+        "3a1aaead11aa53112e295367c69ab29f1092f450e2fdba5f2c42688d6ae7fdc4");
+    // The block identifier deliberately remains the legacy double-SHA256 hash.
+    BOOST_CHECK_NE(header.GetPoWHash(), header.GetHash());
+}
+
 
 /* Test calculation of next difficulty target with no constraints applying */
 BOOST_AUTO_TEST_CASE(get_next_work)
