@@ -1,0 +1,113 @@
+name: Build and release binaries
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build ${{ matrix.label }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-pc-linux-gnu
+            label: Linux x86_64
+            archive: bytecoin-linux-x86_64.tar.gz
+            format: tar
+          - target: i686-linux-gnu
+            label: Linux x86
+            archive: bytecoin-linux-i686.tar.gz
+            format: tar
+          - target: aarch64-linux-gnu
+            label: Linux ARM64
+            archive: bytecoin-linux-aarch64.tar.gz
+            format: tar
+          - target: x86_64-w64-mingw32ucrt
+            label: Windows x86_64
+            archive: bytecoin-windows-x86_64.zip
+            format: zip
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install build tools and cross compilers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build make curl patch pkg-config python3 \
+            g++-i686-linux-gnu binutils-i686-linux-gnu \
+            g++-aarch64-linux-gnu binutils-aarch64-linux-gnu \
+            g++-mingw-w64-ucrt64
+
+      - name: Build depends
+        run: |
+          make -C depends -j2 HOST=${{ matrix.target }} NO_QT=1 NO_ZMQ=1 NO_IPC=1
+
+      - name: Configure
+        run: |
+          cmake -B build -G Ninja \
+            --toolchain depends/${{ matrix.target }}/toolchain.cmake \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_GUI=OFF \
+            -DENABLE_WALLET=ON \
+            -DENABLE_IPC=OFF \
+            -DWITH_ZMQ=OFF \
+            -DWITH_USDT=OFF
+
+      - name: Compile
+        run: cmake --build build --parallel 2
+
+      - name: Install binaries
+        run: |
+          mkdir -p package
+          cmake --install build --prefix "$PWD/package" --strip
+          printf 'Bytecoin %s\nTarget: %s\nCommit: %s\n' \
+            "$GITHUB_REF_NAME" "${{ matrix.target }}" "$GITHUB_SHA" > package/BUILD-INFO.txt
+          if [ "${{ matrix.format }}" = "zip" ]; then
+            cd package
+            zip -r "../${{ matrix.archive }}" .
+          else
+            tar -C package -czf "${{ matrix.archive }}" .
+          fi
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.archive }}
+          path: ${{ matrix.archive }}
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: Publish GitHub release
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download all platform archives
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate checksums
+        run: |
+          cd dist
+          sha256sum bytecoin-* > SHA256SUMS
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "Bytecoin $GITHUB_REF_NAME" \
+            --generate-notes
