@@ -43,6 +43,6 @@ This is a consensus-breaking change. Blocks mined under the previous SHA256d pro
 
 ## Implementation notes
 
-The block-header proof method uses OpenSSL's BLAKE2s-256 EVP digest implementation. Full-node header validation and the `generatetoaddress` / `generatetodescriptor` block-generation path use `GetPoWHash()`. Block indexing and externally visible block identifiers continue to use `GetHash()`.
+The block-header proof method computes BLAKE2s-256 directly in the project code, without an external crypto-library dependency. Full-node header validation and the built-in block-generation RPC use `GetPoWHash()`. Block indexing and externally visible block identifiers continue to use `GetHash()`. A fixed 80-byte header test vector checks the digest and confirms that the block identifier remains distinct.
 
 Before deployment, build on all supported platforms and run the full test suite, including known BLAKE2s test vectors, proof target boundary tests, block-header validation, mining RPC tests, and cross-platform serialization checks.
