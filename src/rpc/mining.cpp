@@ -70,6 +70,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <span>
@@ -1158,10 +1159,181 @@ static RPCMethod submitheader()
     };
 }
 
+namespace {
+struct MiningShareJob {
+    CBlock block;
+    arith_uint256 network_target;
+    arith_uint256 share_target;
+    int64_t expires{0};
+};
+std::mutex g_share_mutex;
+std::map<std::string, MiningShareJob> g_share_jobs;
+std::map<std::string, uint64_t> g_share_counts;
+std::set<std::string> g_seen_shares;
+uint64_t g_next_share_job{1};
+
+static RPCMethod getminingsharejob()
+{
+    return RPCMethod{
+        "getminingsharejob",
+        "Create a node-operated mining-share job. The returned block template is mined by changing only nNonce. Shares are accounting units, not blocks or confirmations.",
+        {
+            {"miner", RPCArg::Type::STR, RPCArg::Optional::NO, "Miner identity used for share accounting (not an authentication credential)."},
+            {"share_difficulty", RPCArg::Type::NUM, RPCArg::Default{1000}, "Integer share difficulty relative to the network target; must be between 1 and 1000000000."},
+        },
+        RPCResult{RPCResult::Type::OBJ, "", "",
+            {
+                {RPCResult::Type::STR, "job_id", "Opaque job identifier."},
+                {RPCResult::Type::STR_HEX, "block", "Serialized block template; miners may change nNonce only."},
+                {RPCResult::Type::STR_HEX, "network_target", "Full network proof-of-work target."},
+                {RPCResult::Type::STR_HEX, "share_target", "Easier share target for accounting."},
+                {RPCResult::Type::NUM, "expires", "Unix time after which the job is stale."},
+            }},
+        RPCExamples{HelpExampleCli("getminingsharejob", "\"miner-01\" 1000")},
+        [](const RPCMethod& self, const JSONRPCRequest& request) -> UniValue {
+            const std::string miner{self.Arg<std::string>("miner")};
+            const int difficulty{self.Arg<int>("share_difficulty")};
+            if (miner.empty() || miner.size() > 64) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER, "miner must contain 1 to 64 characters");
+            }
+            if (difficulty < 1 || difficulty > 1000000000) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER, "share_difficulty must be between 1 and 1000000000");
+            }
+
+            NodeContext& node = EnsureAnyNodeContext(request.context);
+            ChainstateManager& chainman = EnsureChainman(node);
+            node::BlockTemplateManager& manager = EnsureBlockTemplateManager(node);
+            auto tmpl = manager.CreateNewTemplate({});
+            if (!tmpl) throw JSONRPCError(RPC_INTERNAL_ERROR, "Unable to create mining template");
+
+            MiningShareJob job;
+            job.block = tmpl->block;
+            job.network_target.SetCompact(job.block.nBits);
+            if (job.network_target <= 0 || job.network_target > chainman.GetConsensus().powLimit) {
+                throw JSONRPCError(RPC_INTERNAL_ERROR, "Invalid network target in block template");
+            }
+            job.share_target = job.network_target / static_cast<uint32_t>(difficulty);
+            if (job.share_target == 0) job.share_target = 1;
+            job.expires = GetTime() + 120;
+
+            std::string job_id;
+            {
+                std::lock_guard<std::mutex> lock(g_share_mutex);
+                job_id = strprintf("%llu", static_cast<unsigned long long>(g_next_share_job++));
+                g_share_jobs[job_id] = job;
+                while (g_share_jobs.size() > 256) g_share_jobs.erase(g_share_jobs.begin());
+            }
+
+            DataStream stream;
+            stream << TX_WITH_WITNESS(job.block);
+            UniValue result(UniValue::VOBJ);
+            result.pushKV("job_id", job_id);
+            result.pushKV("block", HexStr(stream));
+            result.pushKV("network_target", job.network_target.GetHex());
+            result.pushKV("share_target", job.share_target.GetHex());
+            result.pushKV("expires", job.expires);
+            return result;
+        },
+    };
+}
+
+static RPCMethod submitminingshare()
+{
+    return RPCMethod{
+        "submitminingshare",
+        "Submit a mined block template as a share. A network-target solution is submitted to the chain; an easier share is only credited to the named miner.",
+        {
+            {"job_id", RPCArg::Type::STR, RPCArg::Optional::NO, "Job identifier returned by getminingsharejob."},
+            {"miner", RPCArg::Type::STR, RPCArg::Optional::NO, "Miner identity used when requesting the job."},
+            {"block", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "Serialized block template with its nonce updated."},
+        },
+        RPCResult{RPCResult::Type::OBJ, "", "",
+            {
+                {RPCResult::Type::BOOL, "accepted", "Whether the share was accepted."},
+                {RPCResult::Type::BOOL, "block", "Whether this share met the network target and was submitted as a block."},
+                {RPCResult::Type::NUM, "credited_shares", "In-memory accepted share count for this miner."},
+                {RPCResult::Type::STR, "status", "Share result."},
+            }},
+        RPCExamples{HelpExampleCli("submitminingshare", "\"1\" \"miner-01\" \"02000000...\"")},
+        [](const RPCMethod& self, const JSONRPCRequest& request) -> UniValue {
+            const std::string job_id{self.Arg<std::string>("job_id")};
+            const std::string miner{self.Arg<std::string>("miner")};
+            const std::string block_hex{self.Arg<std::string>("block")};
+            MiningShareJob job;
+            {
+                std::lock_guard<std::mutex> lock(g_share_mutex);
+                const auto it = g_share_jobs.find(job_id);
+                if (it == g_share_jobs.end()) throw JSONRPCError(RPC_INVALID_PARAMETER, "Unknown or expired mining job");
+                job = it->second;
+            }
+            if (GetTime() > job.expires) throw JSONRPCError(RPC_INVALID_PARAMETER, "Mining job expired");
+
+            CBlock submitted;
+            if (!DecodeHexBlk(submitted, block_hex)) {
+                throw JSONRPCError(RPC_DESERIALIZATION_ERROR, "Block decode failed");
+            }
+            const CBlock& expected = job.block;
+            if (submitted.nVersion != expected.nVersion ||
+                submitted.hashPrevBlock != expected.hashPrevBlock ||
+                submitted.hashMerkleRoot != expected.hashMerkleRoot ||
+                submitted.nTime != expected.nTime || submitted.nBits != expected.nBits ||
+                submitted.vtx.size() != expected.vtx.size()) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER, "Submitted block does not match the issued job");
+            }
+            for (size_t i = 0; i < expected.vtx.size(); ++i) {
+                if (submitted.vtx[i]->GetHash() != expected.vtx[i]->GetHash() ||
+                    submitted.vtx[i]->GetWitnessHash() != expected.vtx[i]->GetWitnessHash()) {
+                    throw JSONRPCError(RPC_INVALID_PARAMETER, "Submitted transactions differ from the issued job");
+                }
+            }
+
+            const uint256 pow_hash = submitted.GetPoWHash();
+            const arith_uint256 numeric_hash{UintToArith256(pow_hash)};
+            if (numeric_hash > job.share_target) {
+                throw JSONRPCError(RPC_VERIFY_REJECTED, "Share does not meet the assigned share target");
+            }
+            const std::string share_key = job_id + ":" + miner + ":" + pow_hash.GetHex();
+            uint64_t count{0};
+            {
+                std::lock_guard<std::mutex> lock(g_share_mutex);
+                if (!g_seen_shares.insert(share_key).second) {
+                    throw JSONRPCError(RPC_INVALID_PARAMETER, "Duplicate share");
+                }
+                count = ++g_share_counts[miner];
+                while (g_seen_shares.size() > 100000) g_seen_shares.erase(g_seen_shares.begin());
+            }
+
+            const bool is_block = numeric_hash <= job.network_target;
+            std::string status = "share accepted";
+            if (is_block) {
+                NodeContext& node = EnsureAnyNodeContext(request.context);
+                ChainstateManager& chainman = EnsureChainman(node);
+                auto blockptr = std::make_shared<CBlock>(std::move(submitted));
+                bool new_block{false};
+                if (!chainman.ProcessNewBlock(blockptr, /*force_processing=*/true, /*min_pow_checked=*/true, &new_block)) {
+                    status = "network-target solution rejected by block validation";
+                } else {
+                    status = new_block ? "network block accepted" : "network block already known";
+                }
+            }
+
+            UniValue result(UniValue::VOBJ);
+            result.pushKV("accepted", true);
+            result.pushKV("block", is_block);
+            result.pushKV("credited_shares", count);
+            result.pushKV("status", status);
+            return result;
+        },
+    };
+}
+} // namespace
+
 void RegisterMiningRPCCommands(CRPCTable& t)
 {
     static const CRPCCommand commands[]{
         {"mining", &getnetworkhashps},
+        {"mining", &getminingsharejob},
+        {"mining", &submitminingshare},
         {"mining", &getmininginfo},
         {"mining", &prioritisetransaction},
         {"mining", &getprioritisedtransactions},
