@@ -22,19 +22,12 @@ jobs:
           - target: x86_64-pc-linux-gnu
             label: Linux x86_64
             archive: bytecoin-linux-x86_64.tar.gz
-            format: tar
           - target: i686-linux-gnu
             label: Linux x86
             archive: bytecoin-linux-i686.tar.gz
-            format: tar
           - target: aarch64-linux-gnu
             label: Linux ARM64
             archive: bytecoin-linux-aarch64.tar.gz
-            format: tar
-          - target: x86_64-w64-mingw32ucrt
-            label: Windows x86_64
-            archive: bytecoin-windows-x86_64.zip
-            format: zip
 
     steps:
       - name: Checkout
@@ -48,8 +41,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             build-essential cmake ninja-build make curl patch pkg-config python3 \
             g++-i686-linux-gnu binutils-i686-linux-gnu \
-            g++-aarch64-linux-gnu binutils-aarch64-linux-gnu \
-            g++-mingw-w64-ucrt64
+            g++-aarch64-linux-gnu binutils-aarch64-linux-gnu
 
       - name: Build depends
         run: |
@@ -75,12 +67,7 @@ jobs:
           cmake --install build --prefix "$PWD/package" --strip
           printf 'Bytecoin %s\nTarget: %s\nCommit: %s\n' \
             "${{ inputs.release_tag }}" "${{ matrix.target }}" "$GITHUB_SHA" > package/BUILD-INFO.txt
-          if [ "${{ matrix.format }}" = "zip" ]; then
-            cd package
-            zip -r "../${{ matrix.archive }}" .
-          else
-            tar -C package -czf "${{ matrix.archive }}" .
-          fi
+          tar -C package -czf "${{ matrix.archive }}" .
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
